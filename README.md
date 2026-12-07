@@ -89,5 +89,5 @@
 
 ## 维护与反馈
 
-- 问题与建议请通过本仓库的 **GitHub Issues** 提交。
-- （仓库地址在建仓后补充。）
+- 仓库地址：https://github.com/billxusd-gif/business-order-tracker
+- 问题与建议请通过 [GitHub Issues](https://github.com/billxusd-gif/business-order-tracker/issues) 提交。
