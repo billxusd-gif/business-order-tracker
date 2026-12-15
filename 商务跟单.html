@@ -21,7 +21,7 @@
   .nav a:hover{background:rgba(255,255,255,.08)}
   .nav a.active{background:rgba(255,255,255,.15);border-left-color:#fff;color:#fff;font-weight:600}
   .side .foot{padding:12px 18px;font-size:11px;opacity:.7;border-top:1px solid rgba(255,255,255,.15)}
-  .main{flex:1;padding:22px 26px;max-width:1180px}
+  .main{flex:1;padding:16px 20px;overflow-x:auto}
   h2.page-title{font-size:19px;margin-bottom:16px}
   /* 卡片与统计 */
   .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:20px}
@@ -46,8 +46,25 @@
   th{background:#eef2f7;color:var(--txt);font-weight:600;white-space:nowrap}
   td.wrap,th.wrap{white-space:normal;max-width:220px;word-break:break-word}
   td.custcell{white-space:nowrap}
-  /* 客户合同及订单：11 列横向紧凑 */
-  .order-table th,.order-table td{padding:9px 9px}
+  /* 客户合同及订单：紧凑单屏 */
+  .order-table{width:100%;table-layout:fixed;font-size:12.5px}
+  .order-table th,.order-table td{padding:5px 7px;white-space:nowrap}
+  .order-table td.custcell{font-size:12px}
+  .order-table td.codecell{font-size:11.5px}
+  .order-table .bar{width:72px}
+  .order-table .opcell{white-space:nowrap}
+  .order-table .opcell button.sm{padding:3px 8px;font-size:12px}
+  /* 首页订单摘要：铺满整个可用页宽，列宽按内容自动分配 */
+  .dash-table{width:100%;table-layout:auto}
+  .dash-table th,.dash-table td{padding:9px 10px;font-size:12.5px}
+  /* 付款到期提示条：临近黄色、逾期红色 */
+  .paydue{font-size:12px;padding:7px 10px;border-radius:6px;margin-bottom:8px;border:1px solid var(--line);background:#f7fafc;line-height:1.7}
+  .paydue.due-soon{background:var(--amber);border-color:#eed49b;color:#8a5a00}
+  .paydue.due-over{background:#fdecea;border-color:#f3c3c0;color:var(--bad);font-weight:600}
+  .paydue.due-ok{background:#eef8f2;border-color:#cfe8db;color:var(--ok)}
+  /* 历史订单 */
+  .hist-table{width:100%;table-layout:auto}
+  .hist-table th,.hist-table td{padding:8px 10px;font-size:12.5px}
   .sub,.main{overflow-x:auto}
   tr:last-child td{border-bottom:0}
   tr:hover td{background:#f7fafc}
@@ -94,6 +111,10 @@
   .flow .arr{color:var(--muted)}
   .inv-total .it-label{color:var(--blue2)}
   .inv-total .it-grand{color:var(--blue);font-weight:700;white-space:nowrap}
+  /* 发票登记：多规格明细行 + 合计行 */
+  .sumrow td{background:#f2f6fb;font-weight:600;border-top:1px solid #cfe0f5}
+  .sumrow .it-grand{color:var(--blue);font-weight:700;white-space:nowrap}
+  .invline td{border-top:1px dashed #eef2f7}
   /* 生产交付进展：紧凑单屏布局 */
   .prod-table{width:100%;table-layout:auto}
   .prod-table th,.prod-table td{padding:7px 5px;font-size:12px;text-align:center}
@@ -182,7 +203,7 @@
 </script>
 <script>
 /* ================= 常量与状态 ================= */
-const APP_VERSION="v0.1.0";
+const APP_VERSION="v0.2.0";
 pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([document.getElementById('pdfworker').textContent],{type:'text/javascript'}));
 const STAGES=["盘条","拉丝","热处理","镀锌","二拉","成品待发"];
 const STATUSES=["进行中","已发货","已完成"];
@@ -193,6 +214,17 @@ const ENTITIES=["主体公司","资质方公司","上游供应商"];
 const MAIN_ENTITY="主体公司"; // 主体公司
 const PARTY_ROLES=["客户","供应商","资质方"];
 const PAY_METHODS=["电汇","银承","商承","现金","承兑其它"];
+// 付款代码：I 系列按发票日起算，E 系列按发票月月末起算；I000 仅标记已收，不参与到期计算
+const PAY_CODES=[
+  {code:'I000',label:'I000 预付款 / 预付全款',type:'imm',days:0},
+  {code:'I030',label:'I030 发票日期起30天内付款',type:'inv',days:30},
+  {code:'I045',label:'I045 发票日期起45天内付款',type:'inv',days:45},
+  {code:'I060',label:'I060 发票日期起60天内付款',type:'inv',days:60},
+  {code:'E030',label:'E030 发票日期所在月份月末起30天付款',type:'eom',days:30},
+  {code:'E045',label:'E045 发票日期所在月份月末起45天付款',type:'eom',days:45},
+  {code:'E060',label:'E060 发票日期所在月份月末起60天付款',type:'eom',days:60},
+  {code:'E090',label:'E090 发票日期所在月份月末起90天付款',type:'eom',days:90}
+];
 const INV_TYPES=["专票","普票"];
 // 发票方向：主体进项票=供应商开给主体；主体销项票=主体开出；资质销项票=供应商直接开给客户，主体不参与
 const INV_DIRS=["主体进项票","主体销项票","资质销项票"];
@@ -338,6 +370,16 @@ function migrateFinance(){
   (db.customers||[]).forEach(c=>{ if(!c.role) c.role='客户'; });
   db.invoices.forEach(x=>{ if(INV_DIR_MAP[x.direction]) x.direction=INV_DIR_MAP[x.direction]; });
 }
+// 订单扩展字段默认值：付款代码 / 客户接受 / 归档标记（旧数据兼容）
+function migrateOrderExt(){
+  (db.orders||[]).forEach(o=>{
+    if(typeof o.payCode!=='string') o.payCode='';
+    if(typeof o.custAccepted!=='boolean') o.custAccepted=!!o.custAccepted;
+    if(typeof o.archived!=='boolean') o.archived=!!o.archived;
+    if(typeof o.archiveSkip!=='boolean') o.archiveSkip=false;
+    if(!o.archived) o.archivedAt='';
+  });
+}
 function custShort(name){
   const s0=String(name||'').trim(); if(!s0) return '';
   const s=CUSTOMER_ALIAS[s0]||s0;
@@ -386,7 +428,7 @@ async function openDataFile(){
     const f=await h.getFile(); const txt=await f.text();
     try{ db=JSON.parse(txt); }catch(e){ alert('文件内容不是有效JSON，已按空数据打开，可在主界面重新录入。'); db={customers:[],orders:[],products:[]}; }
     if(!Array.isArray(db.orders))db.orders=[]; if(!Array.isArray(db.customers))db.customers=[]; if(!Array.isArray(db.products))db.products=[];
-    migrateCustomers(); migrateFinance();
+    migrateCustomers(); migrateFinance(); migrateOrderExt();
   }catch(e){ console.warn('打开文件取消或失败：',e); }
   await saveToFile(); route();
 }
@@ -402,7 +444,9 @@ function boot(){
   if(!Array.isArray(db.orders))db.orders=[];
   if(!Array.isArray(db.customers))db.customers=[];
   if(!Array.isArray(db.products))db.products=[];
-  migrateCustomers(); migrateFinance();
+  migrateCustomers(); migrateFinance(); migrateOrderExt();
+  // 历史数据中已发货齐且收款结清的订单，启动时批量归档
+  if(sweepArchive()>0){ try{ saveToFile(); }catch(e){} }
   route();
 }
 async function persist(){ await saveToFile(); route(); }
@@ -414,13 +458,13 @@ function route(){
   if(!fileHandle && !hasCache && !hasData){ renderWelcome(); return; }
   const h=(location.hash||'#/home').replace('#/','');
   const page=h.split('/')[0];
-  const map={home:renderHome,orders:renderOrders,production:renderProduction,shipping:renderShipping,finance:renderFinance,system:renderSystem};
-  const nav=["home","orders","production","shipping","finance","system"];
+  const map={home:renderHome,orders:renderOrders,production:renderProduction,shipping:renderShipping,finance:renderFinance,history:renderHistory,system:renderSystem};
+  const nav=["home","orders","production","shipping","finance","history","system"];
   document.getElementById('app').innerHTML=layout(nav,page, (map[page]||renderHome)());
   bindNav(page);
 }
 function layout(nav,active,body){
-  const labels={home:'首页总览',orders:'合同及订单',production:'生产交付进展',shipping:'发货 / 收货',finance:'开票与付款',system:'系统维护'};
+  const labels={home:'首页总览',orders:'合同及订单',production:'生产交付进展',shipping:'发货 / 收货',finance:'开票与付款',history:'历史订单',system:'系统维护'};
   const links=nav.map(k=>`<a class="${k===active?'active':''}" data-nav="${k}">${labels[k]}</a>`).join('');
   return `<div class="app">
     <div class="side">
@@ -462,6 +506,18 @@ function renderWelcome(){
 /* ================= 统计辅助 ================= */
 function invOf(oid){return (db.invoices||[]).filter(x=>x.orderId===oid);}
 function payOf(oid){return (db.payments||[]).filter(x=>x.orderId===oid);}
+// 同一合同号下的所有订单行（多规格拆行）
+function groupOrdersOf(o){return (db.orders||[]).filter(x=>x&&x.no&&x.no===o.no);}
+// 合同号级别的销项发票：发票挂在哪一行都算整份合同已开票
+function groupOutInvOf(o){
+  const out=[];
+  groupOrdersOf(o).forEach(s=>invOf(s.id).forEach(x=>{
+    if(x.direction==='主体销项票') out.push(x);
+    else if(s.model==='生产商直开'&&x.direction==='资质销项票') out.push(x);
+  }));
+  return out;
+}
+function billedFlag(o){return groupOutInvOf(o).length>0;}
 function orderTotals(o){
   const shipped=o.ships.reduce((s,x)=>s+(+x.qty||0),0);
   const recv=o.recvs.reduce((s,x)=>s+(+x.received||0),0);
@@ -472,13 +528,25 @@ function orderTotals(o){
   const payable=pay.filter(x=>x.type==='付款').reduce((s,x)=>s+(+x.amount||0),0);
   return {shipped,recv,invoiced,inbilled,paid,payable, due:o.qty-shipped, balance:invoiced-paid};
 }
+// 生产进度＝「工序阶段进度」与「末道工序数量完成率」取小值，避免只做了末道一点量就显示 100%
 function prodPct(o){
+  const prod=o&&o.prod?o.prod:{};
   let idx=-1;
-  STAGES.forEach((s,i)=>{ if(+o.prod[s]>0) idx=i; });
+  STAGES.forEach((s,i)=>{ if(+prod[s]>0) idx=i; });
   if(idx<0) return 0;
-  return Math.round((idx+1)/STAGES.length*100);
+  const stagePct=(idx+1)/STAGES.length*100;
+  let qtyPct=100;
+  if(+o.qty>0) qtyPct=Math.min(100,(+prod[STAGES[idx]]||0)/(+o.qty)*100);
+  const p=Math.min(stagePct,qtyPct);
+  return Math.floor(p*10)/10; // 向下取一位小数：419.9/420 不会显示成 100%
 }
-// 生产交付实际进展：只输出进度百分比（0/17/33/50/67/83/100）
+// 末道有量工序的完成量（用于说明生产数量是否齐）
+function lastStageQty(o){
+  const prod=o&&o.prod?o.prod:{};
+  let idx=-1; STAGES.forEach((s,i)=>{ if(+prod[s]>0) idx=i; });
+  return idx<0?{stage:'',qty:0}:{stage:STAGES[idx],qty:+prod[STAGES[idx]]||0};
+}
+// 生产交付实际进展：只输出进度百分比（0/17/33/50/67/83/100，或 96.6 这类数量未齐值）
 function prodStatusText(o){ return prodPct(o)+'%'; }
 // 规格/强度：只存数字，显示自动补 mm / MPa；已带单位的旧数据原样显示
 function fmtSpec(v){const s=String(v??'').trim();if(!s)return'';if(/mm|毫米/i.test(s))return s;return s+'mm';}
@@ -554,16 +622,128 @@ function dueShort(v){
   return m? m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0') : s;
 }
 
+/* ================= 付款代码 / 到期计算 / 归档 ================= */
+function addDays(s,n){
+  const m=String(s||'').match(/(\d{4})-(\d{1,2})-(\d{1,2})/); if(!m) return '';
+  const t=Date.UTC(+m[1],+m[2]-1,+m[3])+(+n||0)*86400000;
+  return new Date(t).toISOString().slice(0,10);
+}
+function monthEnd(s){
+  const m=String(s||'').match(/(\d{4})-(\d{1,2})/); if(!m) return '';
+  return new Date(Date.UTC(+m[1],+m[2],0)).toISOString().slice(0,10); // 次月 0 日 = 本月最后一天
+}
+function payCodeDef(c){return PAY_CODES.find(p=>p.code===String(c||'').trim())||null;}
+function payCodeLabel(c){const d=payCodeDef(c);return d?d.label:(String(c||'').trim()||'未设置');}
+// 应付到期日：I 系列=发票日+N天；E 系列=发票月月末+N天；I000 不计
+function payDueDate(code,invDate){
+  const d=payCodeDef(code); if(!d||!invDate) return '';
+  if(d.type==='imm') return '';
+  if(d.type==='inv') return addDays(invDate,d.days);
+  const eom=monthEnd(invDate); return eom?addDays(eom,d.days):'';
+}
+// 对客户开出的发票（生产商直开为资质销项票，其余为主体销项票）
+function outInvOf(o){return invOf(o.id).filter(x=>x.direction==='主体销项票'||(o.model==='生产商直开'&&x.direction==='资质销项票'));}
+function outInvAmt(o){return outInvOf(o).reduce((s,x)=>s+(+x.amount||0),0);}
+function lastInvDate(o){return outInvOf(o).map(x=>String(x.date||'')).filter(Boolean).sort().pop()||'';}
+function paidOf(o){return payOf(o.id).filter(x=>x.type==='收款').reduce((s,x)=>s+(+x.amount||0),0);}
+// 发货齐：已发重量达到订单数量
+function isShipComplete(o){ return !!(+o.qty>0) && orderTotals(o).shipped>=(+o.qty)-0.01; }
+// 收款完成：已开票且收款金额覆盖开票金额（差 1 分视为结清）
+function isSettled(o){ const amt=outInvAmt(o); return amt>0 && paidOf(o)>=amt-0.01; }
+function archiveEligible(o){ return !o.archived && !o.archiveSkip && isShipComplete(o) && isSettled(o); }
+function tryArchive(oid){
+  const o=(db.orders||[]).find(x=>x.id===oid);
+  if(!o||o.archived||!archiveEligible(o)) return false;
+  o.archived=true; o.archivedAt=today(); o.status='已完成';
+  return true;
+}
+// 启动/打开数据文件时批量归档已结清订单
+function sweepArchive(){
+  let n=0; (db.orders||[]).forEach(o=>{ if(archiveEligible(o)){o.archived=true;o.archivedAt=today();o.status='已完成';n++;} });
+  return n;
+}
+function unarchive(oid){
+  const o=(db.orders||[]).find(x=>x.id===oid); if(!o) return;
+  openDelConfirm('恢复订单','确认把订单「'+(o.no||'')+'」从历史订单恢复到「合同及订单」？恢复后不会被自动再次归档。',()=>{
+    o.archived=false; o.archivedAt=''; o.archiveSkip=true;
+    showDoneOrder=true; showDoneProd=true;
+    persist();
+  });
+}
+// 付款到期信息（供资金登记/资金台账显示）；ov 可传入同合同号多行的合并口径
+function payDueInfo(o,ov){
+  const code=String(o.payCode||'').trim();
+  const def=payCodeDef(code);
+  const invDate=(ov&&ov.invDate!==undefined)?ov.invDate:lastInvDate(o);
+  const outAmt=(ov&&ov.outAmt!==undefined)?ov.outAmt:outInvAmt(o);
+  const paid=(ov&&ov.paid!==undefined)?ov.paid:paidOf(o);
+  const settled=outAmt>0 && paid>=outAmt-0.01;
+  const due=(def&&def.type!=='imm'&&invDate)?payDueDate(code,invDate):'';
+  const remain=due?daysBetween(today(),due):null;
+  let cls='', text='';
+  if(!code){ text='付款代码未设置'; }
+  else if(code==='I000'){ cls=paid>0?'due-ok':''; text=paid>0?('已收 '+fmt(paid)+' 元（不参与到期计算）'):'未收（仅标记收付，不参与到期计算）'; }
+  else if(!invDate){ text='待开票（开票后自动算到期）'; }
+  else if(settled){ cls='due-ok'; text='已结清'; }
+  else if(remain<0){ cls='due-over'; text='逾期 '+(-remain)+' 天'; }
+  else if(remain===0){ cls='due-soon'; text='今天到期'; }
+  else if(remain<=7){ cls='due-soon'; text='剩 '+remain+' 天'; }
+  else{ cls='due-ok'; text='剩 '+remain+' 天'; }
+  return {code,def,invDate,due,remain,settled,outAmt,paid,cls,text};
+}
+function payDueHtml(o,ov){
+  const p=payDueInfo(o,ov);
+  if(!p.code) return `<div class="paydue">付款代码未设置 ｜ 在「合同及订单」编辑该订单选择付款代码，开票后自动算应付到期</div>`;
+  if(p.code==='I000') return `<div class="paydue ${p.cls}"><b>付款代码 ${esc(p.code)}</b> 预付款 / 预付全款 ｜ ${esc(p.text)}</div>`;
+  if(!p.invDate) return `<div class="paydue ${p.cls}"><b>付款代码 ${esc(p.code)}</b> ｜ ${esc(p.text)}</div>`;
+  return `<div class="paydue ${p.cls}"><b>付款代码 ${esc(p.code)}</b> ｜ 开票日 ${esc(p.invDate)} ｜ 应付到期 <b>${esc(p.due)}</b> ｜ <b>${esc(p.text)}</b></div>`;
+}
+// 当前订单（不含已归档）
+function activeOrders(){return (db.orders||[]).filter(o=>!o.archived);}
+// 客户合同及订单：已发货（发货齐）即本阶段完成；勾选了「客户接受」同样视为本阶段完成
+function stageDoneOrder(o){
+  if(o.archived) return true;
+  if(o.status==='已发货'||o.status==='已完成') return true;
+  if(o.custAccepted) return true;
+  return isShipComplete(o);
+}
+// 生产交付进展：生产 100% 且发货齐；勾选「客户接受」后不再要求 100%（少发已获客户认可即视为本阶段完成）
+function stageDoneProd(o){
+  if(o.archived) return true;
+  if(o.custAccepted) return true;
+  return prodPct(o)>=100 && isShipComplete(o);
+}
+let showDoneOrder=false, showDoneProd=false;
+/* ---- 统一排序：未完成按约定交期剩余天数升序；已完成沉底并按客户排序 ---- */
+function dueRank(o){
+  const s=String((o&&o.dueDate)||'').trim();
+  return s?daysBetween(today(),s):9e9;
+}
+function custRank(o){ return String(custShort((o&&o.customer)||'')||'~'); }
+function byCust(a,b){
+  return custRank(a).localeCompare(custRank(b),'zh-Hans-CN') || String(a.no||'').localeCompare(String(b.no||''));
+}
+function sortOrderRows(list,doneFn){
+  const done=doneFn||stageDoneOrder;
+  return (list||[]).slice().sort((a,b)=>{
+    const ra=done(a)?1:0, rb=done(b)?1:0;
+    if(ra!==rb) return ra-rb;                       // 未完成在前，已完成沉底
+    if(ra===1) return byCust(a,b) || dueRank(a)-dueRank(b);
+    return dueRank(a)-dueRank(b) || byCust(a,b);      // 未完成：逾期/临近交期在前
+  });
+}
+
 /* ================= 首页 ================= */
 function renderHome(){
-  const orders=db.orders;
+  const orders=sortOrderRows(activeOrders(),stageDoneOrder);
   const doing=orders.filter(o=>o.status==='进行中').length;
   const soon=orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<=7&&daysBetween(today(),o.dueDate)>=0).length;
   const over=orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<0).length;
   let invoiced=0,paid=0;
   orders.forEach(o=>{const t=orderTotals(o);invoiced+=t.invoiced;paid+=t.paid;});
   const bal=invoiced-paid;
-  const rows=orders.map(o=>{const t=orderTotals(o);const p=prodPct(o);
+  const histN=(db.orders||[]).filter(o=>o.archived).length;
+  const rows=orders.map(o=>{const t=orderTotals(o);const p=prodPct(o);const billed=billedFlag(o);
     return `<tr>
       <td>${esc(o.no)}</td><td class="custcell">${esc(custShort(o.customer))}</td>
       <td>${fmtSpec(o.spec)}</td><td>${fmtStrength(o.strength)}</td>
@@ -571,6 +751,7 @@ function renderHome(){
       <td><div class="bar"><i style="width:${p}%"></i></div><span class="muted">${p}%</span></td>
       <td class="${dueClass(o)}">${dueText(o)}</td>
       <td>${t.due>0?'待发'+fmt(t.due):'已发齐'}</td>
+      <td>${billed?'<span class="tag done">是</span>':'<span class="tag">否</span>'}</td>
       <td class="money ${t.balance>0?'v bad':''}">${fmt(t.balance)}</td>
     </tr>`;}).join('');
   return `<h2 class="page-title">首页总览</h2>
@@ -582,29 +763,41 @@ function renderHome(){
     <div class="card"><div class="k">已收款</div><div class="v sm ok money">${fmt(paid)}</div></div>
     <div class="card"><div class="k">欠款余额</div><div class="v sm ${bal>0?'bad':'ok'} money">${fmt(bal)}</div></div>
   </div>
-  <div class="toolbar"><button class="ghost" onclick="exportHome()">导出Excel</button></div>
+  <div class="toolbar"><button class="ghost" onclick="exportHome()">导出Excel</button>
+    <button class="ghost" onclick="location.hash='#/history';route()">查看历史${histN?'（'+histN+'）':''}</button>
+    <span class="muted">已完成收款结清的订单自动归档到「历史订单」，不再计入本页统计。</span></div>
   <div class="sub"><h4>订单进展摘要</h4>
-    ${orders.length?`<table><thead><tr><th>合同/订单号</th><th>客户</th><th>规格</th><th>强度</th><th>数量</th><th>生产进度</th><th>交期</th><th>发货</th><th>欠款</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty">还没有订单，去「合同及订单」新增。</div>'}
+    ${orders.length?`<table class="dash-table"><thead><tr><th>合同/订单号</th><th>客户</th><th>规格</th><th>强度</th><th>数量kg</th><th>生产进度</th><th>交期</th><th>发货</th><th>开票</th><th>欠款</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty">还没有在执行的订单，去「合同及订单」新增。</div>'}
   </div>`;
 }
 
 /* ================= 合同及订单 ================= */
 function renderOrders(){
-  const rows=db.orders.map(o=>{const t=orderTotals(o);const p=prodPct(o);
+  const all=sortOrderRows(activeOrders(),stageDoneOrder);
+  const doneCount=all.filter(o=>stageDoneOrder(o)).length;
+  const shown=all.filter(o=>showDoneOrder||!stageDoneOrder(o));
+  const rows=shown.map(o=>{const t=orderTotals(o);const p=prodPct(o);
     return `<tr>
-      <td>${esc(o.no)}</td><td class="custcell">${esc(custShort(o.customer))}</td><td>${esc(o.product||'')}</td>
+      <td>${esc(o.no)}</td><td class="custcell">${esc(custShort(o.customer))}</td><td>${esc(dispProduct(o))}</td><td class="codecell">${esc(dispProdCode(o))}</td>
       <td>${fmtSpec(o.spec)}</td><td>${fmtStrength(o.strength)}</td>
       <td class="money">${fmt(o.qty)}</td><td class="money">${fmt(o.price)}</td>
+      <td class="codecell" title="${esc(payCodeLabel(o.payCode))}">${esc(o.payCode||'—')}</td>
       <td>${esc(o.signDate)}</td><td class="${dueClass(o)}" title="${esc(o.dueDate||'')}">${dueRemain(o)}</td>
       <td class="progcell" title="业务状态：${esc(o.status)}"><div class="bar"><i style="width:${p}%"></i></div><span class="muted">${p}%</span></td>
-      <td>
+      <td class="opcell">
+        ${archiveEligible(o)?`<button class="sm ghost" onclick="archiveNow('${o.id}')">归档</button> `:''}
         <button class="sm ghost" onclick="editOrder('${o.id}')">编辑</button>
         <button class="sm danger" onclick="delOrder('${o.id}')">删</button>
       </td></tr>`;}).join('');
   return `<h2 class="page-title">客户合同及订单</h2>
-  <div class="toolbar"><button onclick="editOrder()">+ 新增合同/订单</button><button class="ghost" onclick="exportOrders()">导出Excel</button><span class="sp"></span>
-    <span class="muted">多规格可拆成多条录入。金额为人民币含税。</span></div>
-  ${db.orders.length?`<table class="order-table"><thead><tr><th>合同/订单号</th><th>客户</th><th>品名</th><th>规格</th><th>强度</th><th>数量kg</th><th>单价</th><th>签订日期</th><th>约定交期</th><th>进度</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty">暂无订单。</div>'}
+  <div class="toolbar"><button onclick="editOrder()">+ 新增合同/订单</button>
+    <button class="ghost" onclick="exportOrders()">导出Excel</button>
+    <button class="ghost" onclick="location.hash='#/history';route()">查看历史</button>
+    <label class="ckb" style="margin-left:4px"><input type="checkbox" ${showDoneOrder?'checked':''} onchange="showDoneOrder=this.checked;route()">显示本阶段已完成${doneCount?'（'+doneCount+'）':''}</label>
+    <span class="sp"></span>
+    <span class="muted">已发货即本阶段完成，自动隐藏；多规格可拆成多条录入，金额为人民币含税。</span></div>
+  ${shown.length?`<table class="order-table"><colgroup><col style="width:150px"><col style="width:66px"><col style="width:66px"><col style="width:152px"><col style="width:60px"><col style="width:68px"><col style="width:66px"><col style="width:50px"><col style="width:62px"><col style="width:86px"><col style="width:66px"><col style="width:118px"><col style="width:92px"></colgroup><thead><tr><th>合同/订单号</th><th>客户</th><th>品名</th><th>产品代码</th><th>规格</th><th>强度</th><th>数量kg</th><th>单价</th><th>付款代码</th><th>签订日期</th><th>约定交期</th><th>进度</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`
+    :(all.length?`<div class="empty">在执行的 ${all.length} 条订单本阶段均已完成并隐藏${doneCount?'（'+doneCount+' 条）':''}，可勾选上方「显示本阶段已完成」查看，或到「历史订单」查已结清订单。</div>`:'<div class="empty">暂无订单。</div>')}
   ${orderModal()}`;
 }
 function orderModal(){
@@ -629,8 +822,11 @@ function orderModal(){
         ${custList().filter(c=>isSupplierParty(c)).map(c=>`<option value="${esc(c.short)}">${esc(c.short)}${c.full?'｜'+esc(c.full):''}</option>`).join('')}
       </select>
       <div class="muted" id="osup_tip" style="margin-top:4px">下拉选自往来单位档案（供应商/资质方）；无单位请先到「系统维护」建档。</div></div>
-    <div class="frow"><label>产品档案（选填，选中自动带出品名/规格/强度）</label>
-      <select id="o_prodref" onchange="applyProdRef()"><option value="">— 不引用 —</option>${(db.products||[]).map(p=>`<option value="${p.id}">${esc(prodLabel(p))}</option>`).join('')}</select>
+    <div class="frow"><label>产品代码</label>
+      <div class="combo">
+        <input id="o_prodref" autocomplete="off" placeholder="选择或输入产品代码" oninput="prodFilter()" onfocus="prodFilter()" onblur="setTimeout(prodClose,180)">
+        <div class="combo-list" id="prod_menu"></div>
+      </div>
       <div class="muted" id="oprod_tip" style="margin-top:4px"></div></div>
     <div class="frow"><label>品名</label><select id="o_product"><option value="">请选择</option>${PRODUCTS.map(p=>`<option>${p}</option>`).join('')}</select></div>
     <div class="frow"><label>规格型号(直径mm，只填数字，如2.5)</label><input id="o_spec" inputmode="decimal" oninput="numOnly(this,'.')"></div>
@@ -639,6 +835,7 @@ function orderModal(){
     <div class="frow"><label>单价(元/kg,含税)</label><input id="o_price" type="number" step="0.01"></div>
     <div class="frow"><label>签订日期</label><input id="o_sign" type="date"></div>
     <div class="frow"><label>约定交期</label><input id="o_due" type="date"></div>
+    <div class="frow"><label>付款代码（开票后据此算应付到期）</label><select id="o_paycode"><option value="">未设置</option>${PAY_CODES.map(p=>`<option value="${p.code}">${esc(p.label)}</option>`).join('')}</select></div>
     <div class="frow"><label>状态</label><select id="o_status">${STATUSES.map(s=>`<option>${s}</option>`).join('')}</select></div>
     <div class="frow"><label>备注</label><input id="o_note"></div>
   </div>
@@ -654,11 +851,14 @@ function editOrder(id){
   $('#o_strength').value=o?.strength||'';$('#o_qty').value=o?.qty||'';$('#o_price').value=o?.price||'';
   $('#o_sign').value=o?.signDate||today();$('#o_due').value=o?.dueDate||'';
   $('#o_status').value=o?.status||'进行中';$('#o_note').value=o?.note||'';
+  const pc=$('#o_paycode'); if(pc) pc.value=o?.payCode||'';
   $('#o_model').value=o?.model||'';$('#o_entity').value=o?.entity||'';
   const supSel=$('#o_supplier'); const supVal=o?.supplier||'';
   if(supVal && ![...supSel.options].some(op=>op.value===supVal)){ const op=document.createElement('option'); op.value=supVal; op.textContent=supVal; supSel.appendChild(op); }
   supSel.value=supVal;
-  const pr=$('#o_prodref'); if(pr)pr.value=''; const pt=$('#oprod_tip'); if(pt)pt.textContent='';
+  const pr=$('#o_prodref'); if(pr)pr.value=o?.prodCode||'';
+  const pBack=o?.prodCode?(db.products||[]).find(x=>(x.code||'').trim()===String(o.prodCode).trim()):null;
+  applyProdRef(pBack||null);
   custHint(); onModelChange();
   $('#omask').classList.add('show');
 }
@@ -673,10 +873,30 @@ function onModelChange(){
 function syncEntity(){
   if($('#o_model').value==='生产商直开') $('#o_entity').value=$('#o_supplier').value;
 }
+// 产品代码联想缓存
+let prodCache=[];
+// 按产品代码/品名子串包含联想，结果按产品代码自然排序
+function prodFilter(){
+  const el=$('#o_prodref'),menu=$('#prod_menu');if(!el||!menu)return;
+  const q=el.value.trim().toLowerCase();
+  const all=db.products||[];
+  let hits=all.filter(p=>!q||(p.code||'').toLowerCase().includes(q)||(p.product||'').toLowerCase().includes(q));
+  hits.sort((a,b)=>(a.code||'').toLowerCase().localeCompare((b.code||'').toLowerCase()));
+  prodCache=hits;
+  menu.innerHTML=hits.length
+    ? hits.map((p,i)=>`<div class="combo-item" onmousedown="prodPickIdx(${i})"><b>${esc(p.code||'—')}</b><span>${esc(prodLabel(p))}</span></div>`).join('')
+    : '<div class="combo-empty">档案无匹配产品</div>';
+  menu.classList.add('show');
+}
+function prodPickIdx(i){
+  const p=prodCache[i],el=$('#o_prodref');if(!p||!el)return;
+  el.value=p.code||'';
+  prodClose();applyProdRef(p);
+}
+function prodClose(){const m=$('#prod_menu');if(m)m.classList.remove('show');}
 // 引用产品档案：自动填品名/规格/强度，并提示弯曲扭转包装段长
-function applyProdRef(){
-  const sel=$('#o_prodref'),tip=$('#oprod_tip');if(!sel)return;
-  const p=(db.products||[]).find(x=>x.id===sel.value);
+function applyProdRef(p){
+  const tip=$('#oprod_tip');
   if(!p){ if(tip)tip.textContent=''; return; }
   if(p.product&&p.product!=='') $('#o_product').value=p.product;
   if(p.spec) $('#o_spec').value=p.spec;
@@ -692,6 +912,12 @@ function applyProdRef(){
     if(p.note) bits.push('备注 '+p.note);
     tip.textContent=bits.join(' ｜ ');
   }
+}
+// 按当前输入框代码匹配档案产品（必须选自档案）
+function matchProdByCode(){
+  const v=($('#o_prodref').value||'').trim().toLowerCase();
+  if(!v) return null;
+  return (db.products||[]).find(p=>(p.code||'').trim().toLowerCase()===v)||null;
 }
 // 输入简称时提示对应全称/地址/联系人；用户误填全称则自动归一为简称
 function custHint(){
@@ -752,14 +978,22 @@ function saveOrder(){
     return;
   }
   document.querySelectorAll('.frow input.invalid,.frow select.invalid').forEach(el=>el.classList.remove('invalid'));
+  const prodEl=$('#o_prodref');
+  const prodMatch=matchProdByCode();
+  if(prodEl && prodEl.value.trim() && !prodMatch){
+    prodEl.classList.add('invalid');
+    alert('产品代码须从产品档案中选择；当前代码在档案中不存在。');
+    prodEl.focus(); return;
+  }
+  const prodCode=prodMatch?prodMatch.code.trim():'';
   const no=$('#o_no').value.trim();
   const customer=custShort($('#o_customer').value.trim());
   $('#o_customer').value=customer;
   const supplier=$('#o_supplier').value.trim();
   const entity=$('#o_model').value==='生产商直开'?supplier:$('#o_entity').value.trim();
-  const data={no,customer,model:$('#o_model').value,entity,supplier,product:$('#o_product').value,spec:$('#o_spec').value.trim(),strength:$('#o_strength').value.trim(),
+  const data={no,customer,model:$('#o_model').value,entity,supplier,prodCode,product:$('#o_product').value,spec:$('#o_spec').value.trim(),strength:$('#o_strength').value.trim(),
     qty:+$('#o_qty').value||0,price:+$('#o_price').value||0,
-    signDate:$('#o_sign').value,dueDate:$('#o_due').value,status:$('#o_status').value,note:$('#o_note').value.trim()};
+    signDate:$('#o_sign').value,dueDate:$('#o_due').value,payCode:$('#o_paycode').value,status:$('#o_status').value,note:$('#o_note').value.trim()};
   if(editId){const o=db.orders.find(x=>x.id===editId);Object.assign(o,data);}
   else{
     const prod={};STAGES.forEach(s=>prod[s]=0);
@@ -777,33 +1011,72 @@ function delOrder(id){const o=db.orders.find(x=>x.id===id);
   db.invoices=(db.invoices||[]).filter(x=>x.orderId!==id);
   db.payments=(db.payments||[]).filter(x=>x.orderId!==id);
   persist();});}
+function archiveNow(id){
+  const o=(db.orders||[]).find(x=>x.id===id);
+  if(!o) return;
+  if(!archiveEligible(o)){ alert('该订单还不满足归档条件：需已发货齐且收款结清。'); return; }
+  openDelConfirm('归档订单','确认把订单「'+(o.no||'')+'」归档到「历史订单」？归档后不在常规模块显示，可在历史订单中恢复。',()=>{
+    o.archived=true; o.archivedAt=today(); o.status='已完成'; o.archiveSkip=false; persist();
+  });
+}
 
 /* ===== PDF 文字版识别（内置 pdf.js，离线） ===== */
-async function readPdfItems(file){
+// 读取 PDF，保留每个文字块的 x 坐标，便于按发票列位置归类
+async function readPdfRows(file){
   const buf=await file.arrayBuffer();
   const doc=await pdfjsLib.getDocument({data:new Uint8Array(buf)}).promise;
   const rows=[];
   for(let i=1;i<=doc.numPages;i++){const p=await doc.getPage(i);const tc=await p.getTextContent();
     const byY={};
     tc.items.forEach(it=>{const y=Math.round(it.transform[5]);(byY[y]=byY[y]||[]).push(it);});
-    Object.values(byY).forEach(arr=>{arr.sort((a,b)=>a.transform[4]-b.transform[4]);rows.push(arr.map(x=>x.str).join(' '));});
+    Object.values(byY).forEach(arr=>{arr.sort((a,b)=>a.transform[4]-b.transform[4]);
+      rows.push({y:+arr[0].transform[5],items:arr.map(x=>({x:+x.transform[4],str:x.str}))});});
   }
+  // pdf.js 坐标自页面底部起算：y 越大越靠页面顶部，按降序还原自上而下阅读顺序
+  rows.sort((a,b)=>b.y-a.y);
   return rows;
 }
+async function readPdfItems(file){return (await readPdfRows(file)).map(r=>r.items.map(i=>i.str).join(' '));}
 async function readPdfText(file){return (await readPdfItems(file)).join('\n');}
-// 发票明细：按物理行解析每个规格的数量/单价/金额/税额
+// 发票明细：按品名锚点(*)分块，块内按 x 列位置 + 小数位特征归类规格/数量/单价/金额/税额
 function grabInvoiceLines(rows){
+  // 1) 按含 * 的品名行切分成明细块；单位折行、上下分层的数字并入同一块
+  const blocks=[]; let cur=null;
+  for(const row of rows){
+    const text=row.items.map(i=>i.str).join(' ');
+    if(/\*/.test(text)){cur={items:[]};blocks.push(cur);}
+    if(!cur)continue;
+    if(/¥|合\s*计|价税合计|大写|备注|开票人|纳税人识别号/.test(text))continue;
+    cur.items.push(...row.items);
+  }
   const lines=[];
-  for(let i=0;i<rows.length;i++){
-    const line=rows[i];
-    if(!/\*/.test(line))continue;
-    const priceM=line.match(/\d+\.\d{4,}/);
-    const price=priceM?+priceM[0]:0;
-    let target='';
-    for(const k of [-1,1,-2,2]){const c=rows[i+k]||'';if(/公斤/.test(c)||(c.match(/\d+\.\d+/g)||[]).length>=3){target=c;break;}}
-    const nums=(target.match(/\d+\.\d+/g)||[]).map(Number);
-    if(nums.length<3)continue;
-    lines.push({spec:String(nums[0]),qty:nums[1],price:price,amount:nums[2],tax:nums[3]||0});
+  const NUM=/\d+(?:\.\d+)?/g;
+  for(const b of blocks){
+    // 提取块内数值，排除税号/发票号等长整数；记录 x 位置与小数位
+    const nums=b.items.map(it=>{
+      const m=it.str.match(NUM); if(!m)return null;
+      const raw=m[0], num=parseFloat(raw);
+      // 仅排除无小数点的长整数（税号/发票号/年份）；带小数点的单价/金额不受长度限制
+      if(!raw.includes('.') && (num>=1000 || raw.length>7))return null;
+      return {x:it.x,raw,num,dots:(raw.split('.')[1]||'').length};
+    }).filter(Boolean).sort((a,c)=>a.x-c.x);
+    if(!nums.length)continue;
+    // 单价：小数位最多（专票单价通常 4 位以上）
+    const priceIt=nums.find(n=>n.dots>=4)||null;
+    const rest=nums.filter(n=>n!==priceIt);
+    // 两位小数：金额(较大)、税额(较小)
+    const two=rest.filter(n=>n.dots===2).sort((a,b)=>b.num-a.num);
+    const amount=two[0]||null, tax=two[1]||null;
+    // 剩余按 x 从左到右：规格、数量
+    const left=rest.filter(n=>n!==amount&&n!==tax).sort((a,b)=>a.x-b.x);
+    const spec=left[0]||null, qty=left[1]||null;
+    lines.push({
+      spec:spec?spec.raw:'',
+      qty:qty?qty.num:0,
+      price:priceIt?priceIt.num:0,
+      amount:amount?amount.num:0,
+      tax:tax?tax.num:0
+    });
   }
   return lines;
 }
@@ -829,26 +1102,38 @@ function pickContractPdf(){
 
 /* ================= 生产进展 ================= */
 function renderProduction(){
-  const head=['订单号','客户','规格','强度','目标<br>kg','交期',...STAGES,'进度','操作'];
-  const rows=db.orders.map(o=>{const p=prodPct(o);
+  const head=['订单号','客户','品名','产品代码','规格','强度','目标<br>kg','已发<br>kg','交期',...STAGES,'进度','操作'];
+  const all=sortOrderRows(activeOrders(),stageDoneProd);
+  const doneCount=all.filter(o=>stageDoneProd(o)).length;
+  const shown=all.filter(o=>showDoneProd||!stageDoneProd(o));
+  const rows=shown.map(o=>{const p=prodPct(o);const t=orderTotals(o);
+    const shipNote=isShipComplete(o)?'已发齐':('待发 '+fmt(Math.max(0,o.qty-t.shipped))+' kg（发货齐后自动隐藏）');
     const cells=STAGES.map(s=>`<td class="dim">${o.prod[s]||0}</td>`).join('');
     return `<tr>
       <td>${esc(o.no)}</td><td class="custcell">${esc(custShort(o.customer))}</td>
+      <td>${esc(dispProduct(o))}</td><td>${esc(dispProdCode(o))}</td>
       <td class="dim">${fmtSpec(o.spec)}</td><td class="dim">${fmtStrength(o.strength)}</td>
       <td class="money">${fmt(o.qty)}</td>
+      <td class="money" title="${esc(shipNote)}" style="${isShipComplete(o)?'':'color:var(--warn);font-weight:600'}">${fmt(t.shipped)}</td>
       <td class="${dueClass(o)}" title="${esc(o.dueDate||'')}">${dueRemain(o)}</td>${cells}
-      <td><div class="bar"><i style="width:${p}%"></i></div><span class="muted">${p}%</span></td>
+      <td title="末道工序 ${esc(lastStageQty(o).stage||'未开工')} ${fmt(lastStageQty(o).qty)} kg / 订单 ${fmt(o.qty)} kg"><div class="bar"><i style="width:${p}%"></i></div><span class="muted">${p}%</span></td>
       <td><button class="sm" style="padding:3px 7px" onclick="openStage('${o.id}')">填报</button></td>
     </tr>`;}).join('');
   return `<h2 class="page-title">生产交付进展</h2>
-  <div class="toolbar"><button class="ghost" onclick="exportProduction()">导出Excel</button><span class="muted">点「填报」在弹窗内填写各工序完成量(kg)后保存。</span></div>
-  ${db.orders.length?`<table class="prod-table"><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty">暂无订单。</div>'}
+  <div class="toolbar"><button class="ghost" onclick="exportProduction()">导出Excel</button>
+    <label class="ckb"><input type="checkbox" ${showDoneProd?'checked':''} onchange="showDoneProd=this.checked;route()">显示已完成${doneCount?'（'+doneCount+'）':''}</label>
+    <span class="muted">点「填报」填写各工序完成量(kg)。隐藏条件＝生产 100% + 发货齐（看「已发kg」列，橙色即未发齐）；少发时需在弹窗勾选「客户接受」才隐藏。列表排序：未完成按约定交期剩余天数由少到多（逾期在最前），已完成的统一沉到末尾并按客户排列。</span></div>
+  ${shown.length?`<table class="prod-table"><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`
+    :(all.length?`<div class="empty">在执行的 ${all.length} 条订单均已完成（生产 100% 且发货齐，或已勾选「客户接受」），已自动隐藏；勾选上方「显示已完成」可查看。</div>`:'<div class="empty">暂无订单。</div>')}
   ${stageModal()}`;
 }
 function stageModal(){
   return `<div class="mask" id="stageMask"><div class="modal" style="width:560px"><h3>填报生产进展</h3>
     <div class="grid2">
       ${STAGES.map(s=>`<div class="frow"><label>${s}(kg)</label><input type="number" min="0" id="st_${s}"></div>`).join('')}
+    </div>
+    <div class="frow" style="border-top:1px dashed var(--line);padding-top:12px;margin-top:4px">
+      <label style="color:var(--txt);font-size:13px"><input type="checkbox" id="st_accepted" style="width:auto;margin-right:6px">客户接受（少发差异已获客户认可：勾选后该订单按「本阶段完成」处理，各模块默认隐藏并归入「显示已完成」）</label>
     </div>
     <div class="actions"><button class="ghost" onclick="closeModal('stageMask')">取消</button><button onclick="saveStage()">保存</button></div>
   </div></div>`;
@@ -857,11 +1142,13 @@ function openStage(oid){
   const o=db.orders.find(x=>x.id===oid); if(!o)return;
   curOid=oid;
   STAGES.forEach(s=>{const e=$('#st_'+s); if(e) e.value=o.prod[s]||0;});
+  const ac=$('#st_accepted'); if(ac) ac.checked=!!o.custAccepted;
   $('#stageMask').classList.add('show');
 }
 function saveStage(){
   const o=db.orders.find(x=>x.id===curOid); if(!o)return;
   STAGES.forEach(s=>{const e=$('#st_'+s); o.prod[s]=e?(+e.value||0):0;});
+  const ac=$('#st_accepted'); if(ac) o.custAccepted=ac.checked;
   closeModal('stageMask'); persist();
 }
 
@@ -870,22 +1157,34 @@ function prodLabel(p){
   const parts=[p.code?('['+p.code+']'):'',p.product||'',p.spec?fmtSpec(p.spec):'',p.strength?fmtStrength(p.strength):''].filter(Boolean);
   return parts.join(' ')||'（未命名产品）';
 }
+function matLabel(p){
+  const bits=[p.matSteel||'',p.matMaker||'',p.matDiameter?(p.matDiameter+'mm'):''].filter(Boolean);
+  return bits.join(' / ');
+}
+// 按产品代码关联档案；展示时取档案最新品名/代码，找不到则回退订单快照
+function prodByCode(code){ if(!code) return null; return (db.products||[]).find(p=>(p.code||'').trim()===String(code).trim())||null; }
+function dispProduct(o){ const p=prodByCode(o.prodCode); return p?(p.product||o.product||''):(o.product||''); }
+function dispProdCode(o){ const p=prodByCode(o.prodCode); return p?(p.code||''):(o.prodCode||'—'); }
+// 发货记录的代码/规格：本条优先，其次按代码关联档案取最新，再回退订单
+function shipCode(s,o){ const c=(s.prodCode||o.prodCode||'').trim(); const p=prodByCode(c); return p?(p.code||c):(c||'—'); }
+function shipSpec(s,o){ const c=(s.prodCode||o.prodCode||'').trim(); const p=prodByCode(c); const v=(s.spec||(p&&p.spec)||o.spec||''); return fmtSpec(v); }
 function renderSystem(){
   const prods=db.products||[];
   const custs=(db.customers||[]);
   const prodRows=prods.length?prods.map(p=>`<tr>
-      <td style="width:18%"><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px">${esc(p.code||'—')}</span></td>
-      <td style="width:11%">${esc(p.product||'')}</td>
-      <td style="width:7%">${esc(p.coatW||'')}</td>
-      <td style="width:6%">${esc(p.spec||'')}</td>
-      <td style="width:7%">${esc(p.strength||'')}</td>
-      <td style="width:5%">${esc(p.bend||'')}</td>
-      <td style="width:5%">${esc(p.torsion||'')}</td>
-      <td style="width:9%">${esc(p.packing||'')}</td>
+      <td style="width:14%"><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px">${esc(p.code||'—')}</span></td>
+      <td style="width:10%">${esc(p.product||'')}</td>
+      <td style="width:6%">${esc(p.coatW||'')}</td>
+      <td style="width:5%">${esc(p.spec||'')}</td>
+      <td style="width:6%">${esc(p.strength||'')}</td>
+      <td style="width:4%">${esc(p.bend||'')}</td>
+      <td style="width:4%">${esc(p.torsion||'')}</td>
+      <td style="width:8%">${esc(p.packing||'')}</td>
       <td style="width:5%">${esc(p.length||'')}</td>
-      <td style="width:19%">${esc(p.note||'')}</td>
+      <td style="width:11%">${esc(matLabel(p))}</td>
+      <td style="width:13%">${esc(p.note||'')}</td>
       <td style="width:8%"><button class="sm" onclick="editProd('${p.id}')">编辑</button> <button class="sm danger" onclick="askDelProd('${p.id}')">删</button></td>
-    </tr>`).join(''):`<tr><td colspan="11" class="muted" style="text-align:center;padding:16px">暂无产品档案，点右上「+ 新增产品」添加。</td></tr>`;
+    </tr>`).join(''):`<tr><td colspan="12" class="muted" style="text-align:center;padding:16px">暂无产品档案，点右上「+ 新增产品」添加。</td></tr>`;
   const custRows=custs.length?custs.map(c=>`<tr>
       <td style="width:10%"><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px">${esc(c.code||'—')}</span></td>
       <td style="width:15%">${roleArr(c.role).join('、')}</td>
@@ -907,7 +1206,7 @@ function renderSystem(){
     <div class="subhead"><h4>产品档案</h4><span class="muted">产品代码手动录入（唯一）；品名已含镀层信息</span><span class="sp"></span>
       <button class="sm" onclick="addProd()">+ 新增产品</button></div>
     <table class="master-table"><thead><tr>
-      <th style="width:19%">产品代码</th><th style="width:12%">品名</th><th style="width:7%">镀层重量(g/m²)</th><th style="width:6%">规格mm</th><th style="width:7%">强度MPa</th><th style="width:5%">弯曲(次)</th><th style="width:5%">扭转(次)</th><th style="width:9%">包装</th><th style="width:5%">段长(m)</th><th style="width:19%">备注</th><th style="width:8%">操作</th>
+      <th style="width:14%">产品代码</th><th style="width:10%">品名</th><th style="width:6%">镀层重量(g/m²)</th><th style="width:5%">规格mm</th><th style="width:6%">强度MPa</th><th style="width:4%">弯曲(次)</th><th style="width:4%">扭转(次)</th><th style="width:8%">包装</th><th style="width:5%">段长(m)</th><th style="width:11%">原材料(钢种/厂家/直径)</th><th style="width:13%">备注</th><th style="width:8%">操作</th>
     </tr></thead><tbody>${prodRows}</tbody></table>
   </div>
   <div class="sub">
@@ -922,7 +1221,7 @@ function prodModal(){
   return `<div class="mask" id="prodMask"><div class="modal" style="width:660px"><h3 id="np_title">新增产品档案</h3>
   <div class="grid2">
     <div class="frow"><label>产品代码</label><input class="code-in" id="np_code" placeholder="唯一，可留空后补"></div>
-    <div class="frow"><label>品名</label><select id="np_product">${PRODUCTS.map(p=>`<option>${p}</option>`).join('')}</select></div>
+    <div class="frow"><label>品名</label><select id="np_product"><option value="">请选择</option>${PRODUCTS.map(p=>`<option>${p}</option>`).join('')}</select></div>
     <div class="frow"><label>镀层重量(g/m²)</label><input id="np_coatW"></div>
     <div class="frow"><label>规格(mm)</label><input id="np_spec"></div>
     <div class="frow"><label>强度(MPa)</label><input id="np_strength"></div>
@@ -930,6 +1229,10 @@ function prodModal(){
     <div class="frow"><label>扭转(次)</label><input id="np_torsion"></div>
     <div class="frow"><label>包装</label><input id="np_packing"></div>
     <div class="frow"><label>段长(m)</label><input id="np_length"></div>
+    <div style="grid-column:1/-1;border-top:1px dashed #c4d4ee;margin:8px 0 2px"><span style="background:#fff;position:relative;top:-9px;color:#1e6fff;font-weight:600">原材料（钢种 / 厂家 / 直径）</span></div>
+    <div class="frow"><label>钢种</label><input id="np_matSteel" placeholder="如 82B / SWRH82B"></div>
+    <div class="frow"><label>厂家</label><input id="np_matMaker" placeholder="如 沙钢"></div>
+    <div class="frow"><label>直径(mm)</label><input id="np_matDiameter" placeholder="如 5.5"></div>
     <div class="frow"><label>备注</label><input id="np_note"></div>
   </div>
   <div class="actions"><button class="ghost" onclick="closeModal('prodMask')">取消</button><button onclick="saveNewProd()">保存</button></div>
@@ -940,8 +1243,8 @@ function addProd(){
   editProdId=null;
   db.products=db.products||[];
   $('#np_title').textContent='新增产品档案';
-  ['np_code','np_coatW','np_spec','np_strength','np_bend','np_torsion','np_packing','np_length','np_note'].forEach(id=>{const e=$('#'+id); if(e)e.value='';});
-  const pp=$('#np_product'); if(pp) pp.value=PRODUCTS[0];
+  ['np_code','np_coatW','np_spec','np_strength','np_bend','np_torsion','np_packing','np_length','np_matSteel','np_matMaker','np_matDiameter','np_note'].forEach(id=>{const e=$('#'+id); if(e)e.value='';});
+  const pp=$('#np_product'); if(pp) pp.value='';
   $('#prodMask').classList.add('show');
 }
 function editProd(id){
@@ -949,7 +1252,7 @@ function editProd(id){
   editProdId=id;
   $('#np_title').textContent='编辑产品档案';
   $('#np_code').value=p.code||'';
-  $('#np_product').value=p.product||PRODUCTS[0];
+  $('#np_product').value=p.product||'';
   $('#np_coatW').value=p.coatW||'';
   $('#np_spec').value=p.spec||'';
   $('#np_strength').value=p.strength||'';
@@ -957,13 +1260,16 @@ function editProd(id){
   $('#np_torsion').value=p.torsion||'';
   $('#np_packing').value=p.packing||'';
   $('#np_length').value=p.length||'';
+  $('#np_matSteel').value=p.matSteel||'';
+  $('#np_matMaker').value=p.matMaker||'';
+  $('#np_matDiameter').value=p.matDiameter||'';
   $('#np_note').value=p.note||'';
   $('#prodMask').classList.add('show');
 }
 function saveNewProd(){
   const code=$('#np_code').value.trim().toUpperCase();
   if(code && db.products.some(x=>x.id!==editProdId&&String(x.code||'').trim().toUpperCase()===code)){ alert('产品代码「'+code+'」已被其它产品占用，请换一个。'); return; }
-  const data={code,product:$('#np_product').value,coatW:$('#np_coatW').value.trim(),spec:$('#np_spec').value.trim(),strength:$('#np_strength').value.trim(),bend:$('#np_bend').value.trim(),torsion:$('#np_torsion').value.trim(),packing:$('#np_packing').value.trim(),length:$('#np_length').value.trim(),note:$('#np_note').value.trim()};
+  const data={code,product:$('#np_product').value,coatW:$('#np_coatW').value.trim(),spec:$('#np_spec').value.trim(),strength:$('#np_strength').value.trim(),bend:$('#np_bend').value.trim(),torsion:$('#np_torsion').value.trim(),packing:$('#np_packing').value.trim(),length:$('#np_length').value.trim(),matSteel:$('#np_matSteel').value.trim(),matMaker:$('#np_matMaker').value.trim(),matDiameter:$('#np_matDiameter').value.trim(),note:$('#np_note').value.trim()};
   if(editProdId){
     const p=db.products.find(x=>x.id===editProdId); if(p) Object.assign(p,data);
   }else{
@@ -1069,8 +1375,8 @@ function askDelCust(id,short){
 function exportMasters(){
   const prods=db.products||[];
   if(!prods.length&&!(db.customers||[]).length) return emptyWarn();
-  const prow=[['产品代码','品名','镀层重量(g/m²)','规格(mm)','强度(MPa)','弯曲(次)','扭转(次)','包装','段长(m)','备注']];
-  prods.forEach(p=>prow.push([p.code||'',p.product||'',p.coatW||'',p.spec||'',p.strength||'',p.bend||'',p.torsion||'',p.packing||'',p.length||'',p.note||'']));
+  const prow=[['产品代码','品名','镀层重量(g/m²)','规格(mm)','强度(MPa)','弯曲(次)','扭转(次)','包装','段长(m)','原材料钢种','原材料厂家','原材料直径(mm)','备注']];
+  prods.forEach(p=>prow.push([p.code||'',p.product||'',p.coatW||'',p.spec||'',p.strength||'',p.bend||'',p.torsion||'',p.packing||'',p.length||'',p.matSteel||'',p.matMaker||'',p.matDiameter||'',p.note||'']));
   const crow=[['单位代码','角色','简称','单位全称','税号','地址','联系人','开户/账户','备注']];
   (db.customers||[]).forEach(c=>{ if(String(c.short||'').trim()) crow.push([c.code||'',c.role||'客户',c.short||'',c.full||'',c.taxNo||'',c.addr||'',c.contact||'',c.bank||'',c.note||'']); });
   downloadXlsx([{name:'产品档案',rows:prow},{name:'客户档案',rows:crow}],`系统维护_${today()}.xlsx`);
@@ -1078,41 +1384,82 @@ function exportMasters(){
 
 /* ================= 发货 / 收货 ================= */
 function renderShipping(){
-  const blocks=db.orders.map(o=>{const t=orderTotals(o);
-    const ships=o.ships.map(s=>`<tr><td>${esc(s.date)}</td><td class="money">${fmt(s.qty)}</td><td class="wrap">${esc(s.logistics)}</td><td class="wrap">${esc(s.note)}</td><td><button class="sm danger" onclick="delShip('${o.id}','${s.id}')">删</button></td></tr>`).join('');
-    const recvs=o.recvs.map(r=>`<tr><td>${esc(r.date)}</td><td class="money">${fmt(r.received)}</td><td>${esc(r.signDate)}</td><td class="wrap">${esc(r.note)}</td><td><button class="sm danger" onclick="delRecv('${o.id}','${r.id}')">删</button></td></tr>`).join('');
+  const list=sortOrderRows(activeOrders(),stageDoneOrder);
+  const blocks=list.map(o=>{const t=orderTotals(o);
+    const ships=o.ships.map(s=>`<tr><td>${esc(s.date)}</td><td>${esc(shipCode(s,o))}</td><td class="dim">${shipSpec(s,o)}</td><td class="money">${fmt(s.qty)}</td><td class="wrap">${esc(s.logistics)}</td><td class="wrap">${esc(s.note)}</td><td><button class="sm" onclick="editShip('${o.id}','${s.id}')">改</button> <button class="sm danger" onclick="delShip('${o.id}','${s.id}')">删</button></td></tr>`).join('');
+    const recvs=o.recvs.map(r=>`<tr><td>${esc(r.date)}</td><td class="money">${fmt(r.received)}</td><td>${esc(r.signDate)}</td><td class="wrap">${esc(r.note)}</td><td><button class="sm" onclick="editRecv('${o.id}','${r.id}')">改</button> <button class="sm danger" onclick="delRecv('${o.id}','${r.id}')">删</button></td></tr>`).join('');
     return `<div class="sub"><h4>${esc(o.no)} · ${esc(custShort(o.customer))} <span class="muted">订${fmt(o.qty)} / 已发${fmt(t.shipped)} / 已收${fmt(t.recv)}</span></h4>
       <div class="grid2">
         <div><h4 style="font-size:13px;color:var(--blue2)">发货登记</h4>
-          <table><thead><tr><th>发货日</th><th>数量kg</th><th>物流/车号</th><th>备注</th><th></th></tr></thead><tbody>${ships||'<tr><td colspan=5 class="muted">暂无</td></tr>'}</tbody></table>
+          <table><thead><tr><th>发货日</th><th>产品代码</th><th>规格</th><th>数量kg</th><th>物流/车号</th><th>备注</th><th></th></tr></thead><tbody>${ships||'<tr><td colspan=7 class="muted">暂无</td></tr>'}</tbody></table>
           <div class="toolbar" style="margin-top:8px"><button class="sm" onclick="addShip('${o.id}')">+ 登记发货</button></div></div>
         <div><h4 style="font-size:13px;color:var(--blue2)">收货确认</h4>
           <table><thead><tr><th>收货日</th><th>实收kg</th><th>签收日</th><th>备注</th><th></th></tr></thead><tbody>${recvs||'<tr><td colspan=5 class="muted">暂无</td></tr>'}</tbody></table>
           <div class="toolbar" style="margin-top:8px"><button class="sm" onclick="addRecv('${o.id}')">+ 登记收货</button></div></div>
       </div></div>`;}).join('');
-  return `<h2 class="page-title">发货 / 收货</h2><div class="toolbar"><button class="ghost" onclick="exportShipping()">导出Excel</button></div>${db.orders.length?blocks:'<div class="empty">暂无订单。</div>'}
+  return `<h2 class="page-title">发货 / 收货</h2><div class="toolbar"><button class="ghost" onclick="exportShipping()">导出Excel</button><span class="muted">已归档订单的发货/收货记录不再显示。</span></div>${list.length?blocks:'<div class="empty">暂无订单。</div>'}
   ${shipModal()}${recvModal()}`;
 }
-function shipModal(){return `<div class="mask" id="smask"><div class="modal" style="width:460px"><h3>登记发货</h3>
+function shipModal(){return `<div class="mask" id="smask"><div class="modal" style="width:460px"><h3 id="stitle">登记发货</h3>
   <div class="frow"><label>发货日期</label><input id="s_date" type="date"></div>
+  <div class="frow"><label>产品代码</label><input id="s_code" placeholder="选填，默认随订单"></div>
+  <div class="frow"><label>规格(mm)</label><input id="s_spec"></div>
   <div class="frow"><label>数量(kg)</label><input id="s_qty" type="number"></div>
   <div class="frow"><label>物流 / 车号</label><input id="s_log"></div>
   <div class="frow"><label>备注</label><input id="s_note"></div>
   <div class="actions"><button class="ghost" onclick="closeModal('smask')">取消</button><button onclick="saveShip()">保存</button></div></div></div>`;}
-function recvModal(){return `<div class="mask" id="rmask"><div class="modal" style="width:460px"><h3>登记收货</h3>
+function recvModal(){return `<div class="mask" id="rmask"><div class="modal" style="width:460px"><h3 id="rtitle">登记收货</h3>
   <div class="frow"><label>收货日期</label><input id="r_date" type="date"></div>
   <div class="frow"><label>实收数量(kg)</label><input id="r_qty" type="number"></div>
   <div class="frow"><label>签收日期</label><input id="r_sign" type="date"></div>
   <div class="frow"><label>备注(短溢装等)</label><input id="r_note"></div>
   <div class="actions"><button class="ghost" onclick="closeModal('rmask')">取消</button><button onclick="saveRecv()">保存</button></div></div></div>`;}
-let curOid=null; let curInvDir='主体销项票'; let curPayType='收款';
-function addShip(oid){curOid=oid;$('#s_date').value=today();$('#s_qty').value='';$('#s_log').value='';$('#s_note').value='';$('#smask').classList.add('show');}
-function saveShip(){const o=db.orders.find(x=>x.id===curOid);o.ships.push({id:uid(),date:$('#s_date').value,qty:+$('#s_qty').value||0,logistics:$('#s_log').value.trim(),note:$('#s_note').value.trim()});closeModal('smask');persist();}
+let curOid=null; let curInvDir='主体销项票'; let curPayType='收款'; let curShipId=null; let curRecvId=null;
+function addShip(oid, sid){
+  curOid=oid; curShipId=sid||null;
+  const o=db.orders.find(x=>x.id===oid);
+  const s=sid?o.ships.find(v=>v.id===sid):null;
+  $('#stitle').textContent=s?'编辑发货':'登记发货';
+  $('#s_date').value=s?s.date:today();
+  $('#s_code').value=s?(s.prodCode||''):(o?(o.prodCode||''):'');
+  $('#s_spec').value=s?(s.spec||''):(o?(o.spec||''):'');
+  $('#s_qty').value=s?(s.qty||''):'';
+  $('#s_log').value=s?(s.logistics||''):'';
+  $('#s_note').value=s?(s.note||''):'';
+  $('#smask').classList.add('show');
+}
+function editShip(oid,sid){addShip(oid,sid);}
+function saveShip(){
+  const o=db.orders.find(x=>x.id===curOid);
+  const rec={date:$('#s_date').value,prodCode:$('#s_code').value.trim(),spec:$('#s_spec').value.trim(),qty:+$('#s_qty').value||0,logistics:$('#s_log').value.trim(),note:$('#s_note').value.trim()};
+  if(curShipId){const s=o.ships.find(v=>v.id===curShipId); if(s)Object.assign(s,rec);}
+  else{o.ships.push({id:uid(),...rec});}
+  closeModal('smask');
+  if(tryArchive(o.id)) alert('订单「'+o.no+'」已发货齐且收款结清，已自动归档到「历史订单」。');
+  persist();
+}
 function delShip(oid,sid){const o=db.orders.find(x=>x.id===oid);const s=o&&o.ships.find(v=>v.id===sid);
   openDelConfirm('删除发货记录','确认删除 '+o.no+' 的发货记录（'+(s?s.date:'')+'，'+fmt(s?s.qty:0)+'kg）？',()=>{
   o.ships=o.ships.filter(v=>v.id!==sid);persist();});}
-function addRecv(oid){curOid=oid;$('#r_date').value=today();$('#r_qty').value='';$('#r_sign').value='';$('#r_note').value='';$('#rmask').classList.add('show');}
-function saveRecv(){const o=db.orders.find(x=>x.id===curOid);o.recvs.push({id:uid(),date:$('#r_date').value,received:+$('#r_qty').value||0,signDate:$('#r_sign').value,note:$('#r_note').value.trim()});closeModal('rmask');persist();}
+function addRecv(oid, rid){
+  curOid=oid; curRecvId=rid||null;
+  const o=db.orders.find(x=>x.id===oid);
+  const r=rid?o.recvs.find(v=>v.id===rid):null;
+  $('#rtitle').textContent=r?'编辑收货':'登记收货';
+  $('#r_date').value=r?r.date:today();
+  $('#r_qty').value=r?(r.received||''):'';
+  $('#r_sign').value=r?(r.signDate||''):'';
+  $('#r_note').value=r?(r.note||''):'';
+  $('#rmask').classList.add('show');
+}
+function editRecv(oid,rid){addRecv(oid,rid);}
+function saveRecv(){
+  const o=db.orders.find(x=>x.id===curOid);
+  const rec={date:$('#r_date').value,received:+$('#r_qty').value||0,signDate:$('#r_sign').value,note:$('#r_note').value.trim()};
+  if(curRecvId){const r=o.recvs.find(v=>v.id===curRecvId); if(r)Object.assign(r,rec);}
+  else{o.recvs.push({id:uid(),...rec});}
+  closeModal('rmask');persist();
+}
 function delRecv(oid,rid){const o=db.orders.find(x=>x.id===oid);const r=o&&o.recvs.find(v=>v.id===rid);
   openDelConfirm('删除收货记录','确认删除 '+o.no+' 的收货记录（'+(r?r.date:'')+'，'+fmt(r?r.received:0)+'kg）？',()=>{
   o.recvs=o.recvs.filter(v=>v.id!==rid);persist();});}
@@ -1147,10 +1494,21 @@ function setFinView(v){finView=v;route();}
 
 /* ---- 视图一：订单链路卡片 ---- */
 function renderFinChain(){
-  if(!db.orders.length) return '<div class="empty">暂无订单。</div>';
+  const list=sortOrderRows(activeOrders(),stageDoneOrder);
+  if(!list.length) return '<div class="empty">暂无在执行的订单（已结清订单在「历史订单」中）。</div>';
   const groups=[]; const gmap={};
-  db.orders.forEach(o=>{const key=o.no||('__'+o.id);
+  list.forEach(o=>{const key=o.no||('__'+o.id);
     if(!gmap[key]){gmap[key]=[];groups.push(gmap[key]);} gmap[key].push(o);});
+  // 同一合同号（多规格拆行）合并后统一排序：未完成按交期天数，已完成按客户沉底
+  const gDone=arr=>arr.every(stageDoneOrder);
+  const gDue=arr=>Math.min.apply(null,arr.map(dueRank));
+  const gCust=arr=>custRank(arr[0]);
+  groups.sort((A,B)=>{
+    const ra=gDone(A)?1:0, rb=gDone(B)?1:0;
+    if(ra!==rb) return ra-rb;
+    if(ra===1) return gCust(A).localeCompare(gCust(B),'zh-Hans-CN')||gDue(A)-gDue(B);
+    return gDue(A)-gDue(B)||gCust(A).localeCompare(gCust(B),'zh-Hans-CN');
+  });
   const blocks=groups.map(ms=>{
     const primary=ms[0];
     const inv=ms.flatMap(o=>invOf(o.id));
@@ -1161,16 +1519,21 @@ function renderFinChain(){
     const paid=sumAmt(recv,'amount'), payable=sumAmt(paym,'amount');
     const receivable=invoiced-paid, payableBal=inbilled-payable, gross=invoiced-inbilled;
     const nodes=flowNodes(primary).map((n,i)=>`<span class="node">${esc(n)}</span>${i<flowNodes(primary).length-1?'<span class="arr">➜</span>':''}`).join('');
+    // 同合同号多规格行的合并口径：到期日看最新开票、结清看合计
+    const dueList=primary.model==='生产商直开'?directInv:outInv;
+    const dueCtx={invDate:dueList.map(x=>String(x.date||'')).filter(Boolean).sort().pop()||'', outAmt:primary.model==='生产商直开'?directAmt:invoiced, paid};
     const invRows=inv.map(x=>{
       const party=x.direction==='主体进项票'?(x.seller||''):(x.buyer||'');
-      return `<tr>
-        <td>${dirTag(x.direction)}</td>
-        <td>${esc(x.no||'')}</td><td class="wrap">${esc(party)}</td>
-        <td>${esc(invLinesText(x))}</td><td class="money">${fmt(invQty(x))}</td>
-        <td class="money">${fmt(x.tax||0)}</td><td class="money it-grand">${fmt(x.amount||0)}</td>
-        <td>${esc(x.date||'')}</td>
-        <td><button class="sm danger" onclick="delInv('${x.id}')">删</button></td></tr>`;
+      const ls=(x.lines&&x.lines.length)?x.lines:[{spec:invLinesText(x),qty:invQty(x),amount:+x.amount||0,tax:x.tax}];
+      return ls.map((l,i)=>{
+        const lead=i===0?`<td rowspan="${ls.length}">${dirTag(x.direction)}</td><td rowspan="${ls.length}">${esc(x.no||'')}</td><td class="wrap" rowspan="${ls.length}">${esc(party)}</td>`:'';
+        const tail=i===0?`<td rowspan="${ls.length}">${esc(x.date||'')}</td><td rowspan="${ls.length}"><button class="sm danger" onclick="delInv('${x.id}')">删</button></td>`:'';
+        return `<tr class="invline">${lead}<td>${esc(l.spec||'')}</td><td class="money">${fmt(l.qty||0)}</td>
+          <td class="money">${fmt(l.tax||0)}</td><td class="money it-grand">${fmt(l.amount||0)}</td>${tail}</tr>`;
+      }).join('');
     }).join('');
+    const invTotal=inv.reduce((s,x)=>s+(+x.amount||0),0);
+    const invFoot=inv.length?`<tr class="sumrow"><td colspan="6" style="text-align:right">${inv.length} 张发票 · 税后总金额</td><td class="money it-grand">${fmt(invTotal)}</td><td colspan="2"></td></tr>`:'';
     const payRows=pay.map(x=>`<tr>
       <td><span class="tag ${x.type==='收款'?'done':'shipped'}">${x.type}</span></td>
       <td class="wrap">${esc(x.party||'')}</td><td>${esc(x.date||'')}</td>
@@ -1193,9 +1556,10 @@ function renderFinChain(){
       <div class="grid2">
         <div><h4 style="font-size:13px;color:var(--blue2)">发票登记</h4>
           <table><thead><tr><th>方向</th><th>发票号</th><th>对方单位</th><th>规格</th><th>数量kg</th><th>税额</th><th>价税合计</th><th>开票日</th><th></th></tr></thead>
-          <tbody>${invRows||'<tr><td colspan=9 class="muted">暂无</td></tr>'}</tbody></table>
+          <tbody>${invRows?invRows+invFoot:'<tr><td colspan=9 class="muted">暂无</td></tr>'}</tbody></table>
           <div class="toolbar" style="margin-top:8px">${invBtnHtml}</div></div>
         <div><h4 style="font-size:13px;color:var(--blue2)">资金登记</h4>
+          ${payDueHtml(primary,dueCtx)}
           <table><thead><tr><th>类型</th><th>往来单位</th><th>日期</th><th>金额</th><th>方式</th><th>备注</th><th></th></tr></thead>
           <tbody>${payRows||'<tr><td colspan=7 class="muted">暂无</td></tr>'}</tbody></table>
           <div class="toolbar" style="margin-top:8px">
@@ -1250,14 +1614,21 @@ function renderFinPayBook(){
     if(f.party){const q=f.party.toLowerCase();const hay=(x.party+' '+(x.orderNo||'')).toLowerCase();if(!hay.includes(q))return false;}
     return true;
   });
-  const head=['订单号','类型','往来单位','日期','金额','结算方式','核销发票号','备注','操作'];
-  const trs=rows.map(x=>`<tr>
+  const head=['订单号','类型','往来单位','日期','金额','付款代码','应付到期','剩余','结算方式','核销发票号','备注','操作'];
+  const trs=rows.map(x=>{
+    const o=(db.orders||[]).find(v=>v.id===x.orderId);
+    const pi=(o&&x.type==='收款')?payDueInfo(o):null;
+    return `<tr>
     <td>${esc(x.orderNo||'')}</td>
     <td><span class="tag ${x.type==='收款'?'done':'shipped'}">${x.type}</span></td>
     <td class="wrap">${esc(x.party||'')}</td><td>${esc(x.date||'')}</td>
-    <td class="money it-grand">${fmt(x.amount||0)}</td><td>${esc(x.method||'')}</td>
+    <td class="money it-grand">${fmt(x.amount||0)}</td>
+    <td>${esc(o?(o.payCode||'—'):'—')}</td>
+    <td>${pi&&pi.due?esc(pi.due):'—'}</td>
+    <td class="${pi?pi.cls:''}"><b>${esc(pi?pi.text:'—')}</b></td>
+    <td>${esc(x.method||'')}</td>
     <td>${esc(x.invoiceId||'')}</td><td class="wrap">${esc(x.note||'')}</td>
-    <td><button class="sm danger" onclick="delPay('${x.id}')">删</button></td></tr>`).join('');
+    <td><button class="sm danger" onclick="delPay('${x.id}')">删</button></td></tr>`;}).join('');
   const recv=rows.filter(x=>x.type==='收款'), paym=rows.filter(x=>x.type==='付款');
   const rAmt=sumAmt(recv,'amount'), pAmt=sumAmt(paym,'amount'), net=Math.round((rAmt-pAmt)*100)/100;
   return `<div class="toolbar">
@@ -1265,10 +1636,41 @@ function renderFinPayBook(){
     <input placeholder="往来单位/订单号" value="${esc(f.party)}" oninput="finPayFilter.party=this.value">
     <input type="month" value="${esc(f.month)}" onchange="finPayFilter.month=this.value">
   </div>
-  <table><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${trs||'<tr><td colspan=9 class="muted">暂无资金流水。</td></tr>'}</tbody></table>
+  <table><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${trs||'<tr><td colspan=12 class="muted">暂无资金流水。</td></tr>'}</tbody></table>
   <div class="sub" style="margin-top:12px">
     <span class="muted">收款合计 <b class="money ok">${fmt(rAmt)}</b>　　付款合计 <b class="money bad">${fmt(pAmt)}</b>　　<b>净额（收−付）：<span class="money ${net>0?'ok':'bad'}">${fmt(net)}</span></b></span>
   </div>`;
+}
+/* ---- 历史订单（已发货齐且收款结清，归档只读） ---- */
+function renderHistory(){
+  const arr=(db.orders||[]).filter(o=>o.archived);
+  let amt=0,inv=0,paid=0;
+  arr.forEach(o=>{const t=orderTotals(o);amt+=(+o.qty||0)*(+o.price||0);inv+=outInvAmt(o);paid+=t.paid;});
+  const rows=arr.slice().sort((a,b)=>byCust(a,b)||String(b.archivedAt||'').localeCompare(String(a.archivedAt||''))).map(o=>{
+    const t=orderTotals(o);
+    return `<tr>
+      <td>${esc(o.no)}</td><td>${esc(custShort(o.customer))}</td><td>${esc(dispProduct(o))}</td>
+      <td class="codecell">${esc(dispProdCode(o))}</td>
+      <td>${fmtSpec(o.spec)}</td><td>${fmtStrength(o.strength)}</td>
+      <td class="money">${fmt(o.qty)}</td><td class="money">${fmt(t.shipped)}</td><td class="money">${fmt(t.recv)}</td>
+      <td class="codecell">${esc(o.payCode||'—')}</td>
+      <td class="money">${fmt(outInvAmt(o))}</td><td class="money">${fmt(t.paid)}</td>
+      <td>${esc(o.archivedAt||'')}</td>
+      <td><button class="sm ghost" onclick="unarchive('${o.id}')">恢复</button></td></tr>`;}).join('');
+  return `<h2 class="page-title">历史订单</h2>
+  <div class="toolbar"><button class="ghost" onclick="exportHistory()">导出Excel</button>
+    <button class="ghost" onclick="location.hash='#/orders';route()">返回合同及订单</button>
+    <span class="sp"></span><span class="muted">订单发货齐且收款结清后自动归档到这里，只读保存；点「恢复」可退回常规模块。</span></div>
+  ${arr.length?`<div class="sub"><h4>已归档 ${arr.length} 条 ｜ 订单金额 ${fmt(amt)} ｜ 已开票 ${fmt(inv)} ｜ 已收款 ${fmt(paid)}</h4>
+    <table class="hist-table"><thead><tr><th>合同/订单号</th><th>客户</th><th>品名</th><th>产品代码</th><th>规格</th><th>强度</th><th>数量kg</th><th>已发kg</th><th>已收kg</th><th>付款代码</th><th>已开票</th><th>已收款</th><th>归档日</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    :'<div class="empty">还没有归档订单。订单发货齐且收款结清后会自动进入这里。</div>'}`;
+}
+function exportHistory(){
+  const arr=(db.orders||[]).filter(o=>o.archived).sort((a,b)=>byCust(a,b)||String(b.archivedAt||'').localeCompare(String(a.archivedAt||'')));
+  if(!arr.length)return emptyWarn();
+  const rows=[['合同/订单号','客户全称','客户简称','品名','产品代码','规格','强度(MPa)','数量kg','已发kg','已收kg','付款代码','已开票','已收款','归档日']];
+  arr.forEach(o=>{const t=orderTotals(o);rows.push([o.no,custFull(o.customer),custShort(o.customer),dispProduct(o),dispProdCode(o),fmtSpec(o.spec),o.strength,o.qty,t.shipped,t.recv,o.payCode||'',outInvAmt(o),t.paid,{__date:o.archivedAt}]);});
+  downloadXlsx([{name:'历史订单',rows}],`历史订单_${today()}.xlsx`);
 }
 function invLineHtml(l){
   l=l||{};
@@ -1363,14 +1765,16 @@ function saveInv(){
     direction:$('#i_dir').value,seller:$('#i_seller').value.trim(),buyer:$('#i_buyer').value.trim(),
     no:$('#i_no').value.trim(),invType:$('#i_type').value,goods:$('#i_goods').value.trim(),date:$('#i_date').value,
     amount:+$('#i_amt').value||0,net,tax,taxRate:$('#i_tax').value,weight,status:'已开票',note:'',lines});
-  closeModal('imask');persist();
+  closeModal('imask');
+  if(tryArchive(o.id)) alert('订单「'+o.no+'」已发货齐且收款结清，已自动归档到「历史订单」。');
+  persist();
 }
 function pickInvoicePdf(){
   const inp=document.createElement('input');inp.type='file';inp.accept='.pdf';
   inp.onchange=async()=>{const f=inp.files[0];if(!f)return;
     try{
-      const rows=await readPdfItems(f);
-      const g=grabInvoice(rows.join('\n'));
+      const rows=await readPdfRows(f);
+      const g=grabInvoice(rows.map(r=>r.items.map(i=>i.str).join(' ')).join('\n'));
       const lines=grabInvoiceLines(rows);
       if(g.no)$('#i_no').value=g.no;
       if(g.buyer)$('#i_buyer').value=g.buyer;
@@ -1409,7 +1813,9 @@ function savePay(){
   db.payments.push({id:uid(),orderId:o.id,orderNo:o.no,model:o.model,entity:o.entity,
     type:$('#p_type').value,party:$('#p_party').value.trim(),date:$('#p_date').value,
     amount:+$('#p_amt').value||0,method:$('#p_method').value,invoiceId:$('#p_inv').value,note:$('#p_note').value.trim()});
-  closeModal('pmask');persist();
+  closeModal('pmask');
+  if(tryArchive(o.id)) alert('订单「'+o.no+'」已收款结清且发货齐，已自动归档到「历史订单」。');
+  persist();
 }
 function delPay(pid){const x=db.payments.find(v=>v.id===pid);
   openDelConfirm('删除收付款记录','确认删除 '+ (x?x.type:'') +' 记录「'+(x?(x.party||x.orderNo||''):pid)+'」？',()=>{
@@ -1530,34 +1936,38 @@ function emptyWarn(){alert('暂无数据可导出。');}
 
 /* ===== 各模块导出 ===== */
 function exportHome(){
-  if(!db.orders.length)return emptyWarn();
-  const doing=db.orders.filter(o=>o.status==='进行中').length;
-  const soon=db.orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<=7&&daysBetween(today(),o.dueDate)>=0).length;
-  const over=db.orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<0).length;
-  let invoiced=0,paid=0;db.orders.forEach(o=>{const t=orderTotals(o);invoiced+=t.invoiced;paid+=t.paid;});
+  const orders=sortOrderRows(activeOrders(),stageDoneOrder);
+  if(!orders.length)return emptyWarn();
+  const doing=orders.filter(o=>o.status==='进行中').length;
+  const soon=orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<=7&&daysBetween(today(),o.dueDate)>=0).length;
+  const over=orders.filter(o=>o.status!=='已完成'&&daysBetween(today(),o.dueDate)<0).length;
+  let invoiced=0,paid=0;orders.forEach(o=>{const t=orderTotals(o);invoiced+=t.invoiced;paid+=t.paid;});
   const summary=[['指标','数值'],['进行中订单',doing],['7天内到期',soon],['已超期',over],['应收(已开票)',invoiced],['已收款',paid],['欠款余额',invoiced-paid]];
-  const detail=[['合同/订单号','客户全称','客户简称','规格','强度','数量kg','生产进度%','交期','发货','欠款']];
-  db.orders.forEach(o=>{const t=orderTotals(o);detail.push([o.no,custFull(o.customer),custShort(o.customer),fmtSpec(o.spec),fmtStrength(o.strength),o.qty,prodPct(o),o.dueDate,t.due>0?`待发${fmt(t.due)}`:'已发齐',t.balance]);});
+  const detail=[['合同/订单号','客户全称','客户简称','规格','强度','数量kg','生产进度%','交期','发货','开票','付款代码','欠款']];
+  orders.forEach(o=>{const t=orderTotals(o);detail.push([o.no,custFull(o.customer),custShort(o.customer),fmtSpec(o.spec),fmtStrength(o.strength),o.qty,prodPct(o),o.dueDate,t.due>0?`待发${fmt(t.due)}`:'已发齐',billedFlag(o)?'是':'否',o.payCode||'',t.balance]);});
   downloadXlsx([{name:'总览',rows:summary},{name:'订单摘要',rows:detail}],`首页总览_${today()}.xlsx`);
 }
 function exportOrders(){
-  if(!db.orders.length)return emptyWarn();
-  const rows=[['合同/订单号','客户全称','客户简称','品名','规格','强度(MPa)','数量kg','单价(元/kg)','金额(元)','签订日期','约定日期','剩余天数','状态（进度）','备注']];
-  db.orders.forEach(o=>rows.push([o.no,custFull(o.customer),custShort(o.customer),o.product||'',fmtSpec(o.spec),o.strength,o.qty,o.price,Math.round(o.qty*o.price*100)/100,{__date:o.signDate},{__date:o.dueDate},dueDays(o.dueDate),prodStatusText(o),o.note||'']));
+  const orders=sortOrderRows(activeOrders(),stageDoneOrder);
+  if(!orders.length)return emptyWarn();
+  const rows=[['合同/订单号','客户全称','客户简称','品名','产品代码','规格','强度(MPa)','数量kg','单价(元/kg)','金额(元)','付款代码','签订日期','约定日期','剩余天数','状态（进度）','备注']];
+  orders.forEach(o=>rows.push([o.no,custFull(o.customer),custShort(o.customer),dispProduct(o),dispProdCode(o),fmtSpec(o.spec),o.strength,o.qty,o.price,Math.round(o.qty*o.price*100)/100,o.payCode||'',{__date:o.signDate},{__date:o.dueDate},dueDays(o.dueDate),prodStatusText(o),o.note||'']));
   downloadXlsx([{name:'合同订单',rows}],`合同及订单_${today()}.xlsx`);
 }
 function exportProduction(){
-  if(!db.orders.length)return emptyWarn();
-  const rows=[['合同/订单号','客户全称','客户简称','规格','强度(MPa)','目标kg','约定交期',...STAGES,'进度%']];
-  db.orders.forEach(o=>rows.push([o.no,custFull(o.customer),custShort(o.customer),fmtSpec(o.spec),o.strength,o.qty,o.dueDate,...STAGES.map(s=>o.prod[s]||0),prodPct(o)]));
+  const orders=sortOrderRows(activeOrders(),stageDoneProd);
+  if(!orders.length)return emptyWarn();
+  const rows=[['合同/订单号','客户全称','客户简称','品名','产品代码','规格','强度(MPa)','目标kg','约定交期',...STAGES,'进度%']];
+  orders.forEach(o=>rows.push([o.no,custFull(o.customer),custShort(o.customer),dispProduct(o),dispProdCode(o),fmtSpec(o.spec),o.strength,o.qty,o.dueDate,...STAGES.map(s=>o.prod[s]||0),prodPct(o)]));
   downloadXlsx([{name:'生产进度',rows}],`生产交付进展_${today()}.xlsx`);
 }
 function exportShipping(){
-  if(!db.orders.length)return emptyWarn();
-  const ship=[['合同/订单号','客户全称','客户简称','发货日','数量kg','物流/车号','备注']];
+  const orders=sortOrderRows(activeOrders(),stageDoneOrder);
+  if(!orders.length)return emptyWarn();
+  const ship=[['合同/订单号','客户全称','客户简称','产品代码','规格','发货日','数量kg','物流/车号','备注']];
   const recv=[['合同/订单号','客户全称','客户简称','收货日','实收kg','签收日','备注']];
-  db.orders.forEach(o=>{
-    o.ships.forEach(s=>ship.push([o.no,custFull(o.customer),custShort(o.customer),s.date,s.qty,s.logistics||'',s.note||'']));
+  orders.forEach(o=>{
+    o.ships.forEach(s=>ship.push([o.no,custFull(o.customer),custShort(o.customer),shipCode(s,o),shipSpec(s,o),s.date,s.qty,s.logistics||'',s.note||'']));
     o.recvs.forEach(r=>recv.push([o.no,custFull(o.customer),custShort(o.customer),r.date,r.received,r.signDate||'',r.note||'']));
   });
   downloadXlsx([{name:'发货',rows:ship},{name:'收货',rows:recv}],`发货收货_${today()}.xlsx`);
