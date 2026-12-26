@@ -203,14 +203,13 @@
 </script>
 <script>
 /* ================= 常量与状态 ================= */
-const APP_VERSION="v0.3.0";
+const APP_VERSION="v0.3.1";
 pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([document.getElementById('pdfworker').textContent],{type:'text/javascript'}));
 const STAGES=["盘条","拉丝","热处理","镀锌","二拉","成品待发"];
 const STATUSES=["进行中","已发货","已完成"];
 const PRODUCTS=["镀锌钢丝","锌十铝钢丝","镀锌钢绞线","锌十铝钢绞线"];
 // 业务模式 / 签约主体 / 往来单位角色 / 结算方式（主体可在表单自由录入，后期新增直接加）
 const MODELS=["三段转开","两段直开","生产商直开"];
-const ENTITIES=["主体公司","资质方公司","上游供应商"];
 const MAIN_ENTITY="主体公司"; // 主体公司
 const PARTY_ROLES=["客户","供应商","资质方","主体公司"];
 const PAY_METHODS=["电汇","银承","商承","现金","承兑其它"];
@@ -283,6 +282,13 @@ function roleHas(role,r){return roleArr(role).includes(r);}
 function isSupplierParty(c){return roleHas(c.role,'供应商')||roleHas(c.role,'资质方');}
 // 主体公司（我方主体）档案条目：角色勾选「主体公司」
 function mainParty(){ return (db.customers||[]).find(c=>roleHas(c.role,'主体公司'))||null; }
+// 签约主体候选：档案中角色为「主体公司」或「资质方」的条目；主体公司在前、资质方在后，各组内按简称排序；多家资质方逐家列出
+function entityPartyList(){
+  const cmp=(a,b)=>(a.short||'').localeCompare(b.short||'','zh-Hans-CN');
+  const main=custList().filter(c=>roleHas(c.role,'主体公司')).sort(cmp);
+  const qual=custList().filter(c=>roleHas(c.role,'资质方')).sort(cmp);
+  return [...main,...qual];
+}
 const MAIN_PARTY={short:'山东铁泰',full:'山东铁泰新材料有限公司'};
 // 汉字拼音首字母（常用字精简表，用于自动生成客户代码；未收录的字直接跳过）
 const PY_INIT={亨:'H',通:'T',华:'H',海:'H',万:'W',达:'D',电:'D',缆:'L',八:'B',所:'S',
@@ -837,7 +843,10 @@ function orderModal(){
       <div class="muted" id="ocust_tip" style="margin-top:4px"></div></div>
     <div class="grid2">
       <div class="frow"><label>业务模式 *</label><select id="o_model" onchange="onModelChange()"><option value="">请选择</option>${MODELS.map(m=>`<option>${m}</option>`).join('')}</select></div>
-      <div class="frow" id="entity_row"><label>签约主体 *</label><input id="o_entity" list="entity_list" placeholder="主体公司 / 资质方公司 / 上游供应商"><datalist id="entity_list">${ENTITIES.map(e=>`<option value="${e}">`).join('')}</datalist></div>
+      <div class="frow" id="entity_row"><label>签约主体 *</label><select id="o_entity">
+        <option value="">请选择签约主体</option>
+        ${entityPartyList().map(c=>`<option value="${esc(c.short)}">${esc(c.short)}${c.full?'｜'+esc(c.full):''}</option>`).join('')}
+      </select></div>
     </div>
     <div class="frow"><label>生产商 / 上游供应商 *</label>
       <select id="o_supplier" onchange="syncEntity()">
@@ -875,7 +884,10 @@ function editOrder(id){
   $('#o_sign').value=o?.signDate||today();$('#o_due').value=o?.dueDate||'';
   $('#o_status').value=o?.status||'进行中';$('#o_note').value=o?.note||'';
   const pc=$('#o_paycode'); if(pc) pc.value=o?.payCode||'';
-  $('#o_model').value=o?.model||'';$('#o_entity').value=o?.entity||'';
+  $('#o_model').value=o?.model||'';
+  const entSel=$('#o_entity'); const entVal=o?.entity||'';
+  if(entVal && ![...entSel.options].some(op=>op.value===entVal)){ const op=document.createElement('option'); op.value=entVal; op.textContent=entVal; entSel.appendChild(op); }
+  entSel.value=entVal;
   const supSel=$('#o_supplier'); const supVal=o?.supplier||'';
   if(supVal && ![...supSel.options].some(op=>op.value===supVal)){ const op=document.createElement('option'); op.value=supVal; op.textContent=supVal; supSel.appendChild(op); }
   supSel.value=supVal;
